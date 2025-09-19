@@ -2,9 +2,6 @@ import { Ws } from "../Ws.js";
 import { nonce } from "../../utils/index.js";
 import WebSocket, { ErrorEvent, MessageEvent } from "ws";
 
-let ws: WebSocket; // WebSocket instance
-let hbIntervalTimer: any; // Heartbeat timer instance
-
 // Foundation type
 export type baseInfo = {
   region?: string | "cn" | "as" | "us" | "eu" | "test";
@@ -22,7 +19,11 @@ export type connectInfo = {
 };
 
 export class Connect {
+  private ws?: WebSocket; // WebSocket instance
+  private hbIntervalTimer?: any; // Heartbeat timer instance
+
   constructor(protected readonly root: Ws) {}
+
   /**
    * Get the assigned long connection address
    *
@@ -55,13 +56,17 @@ export class Connect {
 
   private createHbTimer = ({ hb = 0, hbInterval = 145 } = {}) => {
     // Clear the previous heartbeat timer
-    hbIntervalTimer && clearInterval(hbIntervalTimer);
+    this.hbIntervalTimer && clearInterval(this.hbIntervalTimer);
     if (!hb) return;
     // Create a new heartbeat timer
     let intervalTime = Math.ceil(hbInterval * (0.8 + 0.2 * Math.random()));
-    hbIntervalTimer = setInterval(() => {
+    this.hbIntervalTimer = setInterval(() => {
+      if (!this.ws) {
+        return;
+      }
+
       this.root.logObj?.info("Send ping: ping");
-      ws.send("ping");
+      this.ws.send("ping");
     }, intervalTime * 1000);
     this.root.logObj?.info(`A timer for sending heartbeat packets has been created. Time interval: ${intervalTime}s`);
   };
@@ -86,13 +91,13 @@ export class Connect {
   ): Promise<WebSocket> => {
     // If fullUrl is provided, use it directly
     if (options?.fullUrl) {
-      ws = new WebSocket(options.fullUrl);
+      this.ws = new WebSocket(options.fullUrl);
     } else {
       if (!options?.region) throw new Error("region is required");
-      ws = new WebSocket(await this.getDispatch({ region: options.region }));
+      this.ws = new WebSocket(await this.getDispatch({ region: options.region }));
     }
     // Set onopen event
-    ws.onopen = () => {
+    this.ws.onopen = () => {
       // Send userOnline message
       this.root.logObj?.info("WebSocket connection has been established");
       const data = {
@@ -105,29 +110,31 @@ export class Connect {
         sequence: new Date().getTime().toString()
       };
       this.root.logObj?.info(`Send userOnline message: ${JSON.stringify(data)}`);
-      ws?.send(JSON.stringify(data));
-      if (onOpen) {
-        onOpen(ws);
+      if (this.ws) {
+        this.ws.send(JSON.stringify(data));
+        if (onOpen) {
+          onOpen(this.ws);
+        }
       }
     };
     // Set onclose event
-    ws.onclose = () => {
-      if (hbIntervalTimer) {
-        clearInterval(hbIntervalTimer);
+    this.ws.onclose = () => {
+      if (this.hbIntervalTimer) {
+        clearInterval(this.hbIntervalTimer);
         this.root.logObj?.info("WebSocket hbIntervalTimer cleared");
       }
       this.root.logObj?.info("WebSocket connection has been closed");
-      ws && ws.close();
+      this.ws?.close();
       if (onClose) {
         onClose();
       }
     };
 
     // Set onerror event
-    ws.onerror = (error) => {
+    this.ws.onerror = (error) => {
       this.root.logObj?.info("WebSocket connection dropped, please reconnect, error: " + error.message);
-      if (hbIntervalTimer) {
-        clearInterval(hbIntervalTimer);
+      if (this.hbIntervalTimer) {
+        clearInterval(this.hbIntervalTimer);
         this.root.logObj?.info("WebSocket hbIntervalTimer cleared");
       }
       if (onError) {
@@ -136,17 +143,17 @@ export class Connect {
     };
 
     // Set onmessage event
-    ws.onmessage = (message) => {
+    this.ws.onmessage = (message) => {
       this.root.logObj?.info("WebSocket response received: " + message.data);
       if (message.data.toString()[0] === "{" && JSON.parse(message.data.toString())?.config) {
         this.root.logObj?.info("WebSocket handshake succeeded, creating heartbeat timer");
         this.createHbTimer(JSON.parse(message.data.toString())?.config);
       }
-      if (onMessage) {
-        onMessage(ws, message);
+      if (this.ws && onMessage) {
+        onMessage(this.ws, message);
       }
     };
-    return ws;
+    return this.ws;
   };
   // Get userOnline message for your own business
   getUserOnline = async (options: connectInfo) => {
@@ -212,13 +219,13 @@ export class Connect {
     userAgent?: string | "app",
     userApiKey?: string
   ): null | undefined => {
-    if (ws.readyState !== 1) {
+    if (!this.ws || this.ws.readyState !== 1) {
       this.root.logObj?.info("WebSocket is not connected");
       return null;
     }
     const data: string = this.getUpdateState(deviceId, params, action, userAgent, userApiKey);
     this.root.logObj?.info("Send update message:：" + data);
-    ws?.send(data);
+    this.ws.send(data);
   };
 }
 
